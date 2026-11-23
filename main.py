@@ -2,16 +2,28 @@ import os
 import sys
 import json
 import html
+import logging
 import asyncio
 import aiosqlite
-from aiogram import Bot, Dispatcher, F
+from aiogram import Bot, Dispatcher, F, BaseMiddleware
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.types import Message, CallbackQuery, InputMediaPhoto, BotCommand
+from aiogram.types import Message, CallbackQuery, InputMediaPhoto, BotCommand, TelegramObject
 from aiogram.filters import CommandStart, StateFilter
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
+
+# ==========================================
+# 🐞 CONSOLE DEBUG LOGGING SETUP
+# ==========================================
+logging.basicConfig(
+    level=logging.DEBUG,
+    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+    stream=sys.stdout,
+)
+logger = logging.getLogger("televitrin")
 
 from config import (
     TOKEN, ADMIN_ID, ADMIN_USERNAME, CARD_NUMBER, CARD_HOLDER, DB_PATH,
@@ -20,10 +32,34 @@ from config import (
 )
 from admin import admin_router
 
+if not TOKEN:
+    logger.critical("BOT_TOKEN is empty! Fill in your '.env' file before starting polling.")
+    sys.exit(1)
+
 bot = Bot(token=TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
-dp.include_router(admin_router)
 
+
+class DebugLoggingMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event: TelegramObject, data: dict):
+        state: FSMContext = data.get("state")
+        current_state = await state.get_state() if state else None
+        if isinstance(event, Message):
+            logger.debug(
+                "MSG from user_id=%s (@%s) | state=%s | text=%r",
+                event.from_user.id, event.from_user.username, current_state, event.text
+            )
+        elif isinstance(event, CallbackQuery):
+            logger.debug(
+                "CBQ from user_id=%s (@%s) | state=%s | data=%r",
+                event.from_user.id, event.from_user.username, current_state, event.data
+            )
+        return await handler(event, data)
+
+
+dp.message.outer_middleware(DebugLoggingMiddleware())
+dp.callback_query.outer_middleware(DebugLoggingMiddleware())
+dp.include_router(admin_router)
 
 # ==========================================
 # 🧠 CUSTOMER FSM STATES
@@ -44,6 +80,8 @@ async def init_db():
         os.makedirs("data")
     try:
         async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("PRAGMA journal_mode=WAL;")
+            await db.execute("PRAGMA synchronous=NORMAL;")
             await db.execute("""
                              CREATE TABLE IF NOT EXISTS categories (
                                                                        id INTEGER PRIMARY KEY AUTOINCREMENT,

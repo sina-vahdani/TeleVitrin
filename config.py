@@ -1,20 +1,51 @@
 import os
+import sys
 import aiosqlite
 from dotenv import load_dotenv
 from aiogram.types import KeyboardButton
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
 
+ENV_TEMPLATE = """BOT_TOKEN=
+ADMIN_ID=
+ADMIN_USERNAME=
+CARD_NUMBER=
+CARD_HOLDER=
+DB_PATH=data/shop.db
+"""
+
+
+def ensure_env_file():
+    if os.path.exists(".env"):
+        return
+
+    print("\n[WARNING] '.env' file not found in the project root.")
+    if not sys.stdin.isatty():
+        print("[INFO] Non-interactive shell detected; continuing with system environment variables.")
+        return
+
+    choice = input("Do you want to generate an empty '.env' template now? [y/N]: ").strip().lower()
+    if choice in ("y", "yes"):
+        with open(".env", "w", encoding="utf-8") as f:
+            f.write(ENV_TEMPLATE)
+        print("[SUCCESS] Created '.env' template. Fill in BOT_TOKEN and ADMIN_ID, then restart the bot.")
+        sys.exit(0)
+    else:
+        print("[INFO] Continuing without creating '.env'...")
+
+
+ensure_env_file()
 load_dotenv()
 
 # ==========================================
-# ⚙️ CONFIGURATION (EDIT THESE OR USE .env)
+# ⚙️ CONFIGURATION (LOADED FROM .env)
 # ==========================================
-TOKEN = os.getenv("BOT_TOKEN", "9076483435:AAH5vUaLsMBT4Qej4Cjy0nVJVSJt2whtipE")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "5402377989"))  # Your numeric Telegram ID
-ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "Withered_Sina")  # Without the @
-CARD_NUMBER = os.getenv("CARD_NUMBER", "۶۰۳۷-۹۹۹۹-۹۹۹۹-۹۹۹۹")
-CARD_HOLDER = os.getenv("CARD_HOLDER", "سینا ...")
-DB_PATH = os.getenv("DB_PATH", "data/shop.db")
+TOKEN = os.getenv("BOT_TOKEN", "").strip()
+_raw_admin_id = os.getenv("ADMIN_ID", "").strip()
+ADMIN_ID = int(_raw_admin_id) if _raw_admin_id.isdigit() else 0
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "").strip().lstrip("@")
+CARD_NUMBER = os.getenv("CARD_NUMBER", "").strip()
+CARD_HOLDER = os.getenv("CARD_HOLDER", "").strip()
+DB_PATH = os.getenv("DB_PATH", "data/shop.db").strip() or "data/shop.db"
 
 
 # ==========================================
