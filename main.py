@@ -1,27 +1,29 @@
-# main.py
-import asyncio
-import json
 import os
+import sys
+import json
 import html
+import asyncio
 import aiosqlite
 from aiogram import Bot, Dispatcher, F
-from aiogram.types import Message, CallbackQuery, InputMediaPhoto
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.types import Message, CallbackQuery, InputMediaPhoto, BotCommand
 from aiogram.filters import CommandStart, StateFilter
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.enums import ParseMode
-from aiogram.client.default import DefaultBotProperties
 
 from config import (
     TOKEN, ADMIN_ID, ADMIN_USERNAME, CARD_NUMBER, CARD_HOLDER, DB_PATH,
-    to_english_digits, get_cart_count, main_menu_keyboard, cancel_keyboard, phone_request_keyboard
+    to_english_digits, progress_bar, get_cart_count,
+    main_menu_keyboard, cancel_keyboard, phone_request_keyboard
 )
 from admin import admin_router
 
 bot = Bot(token=TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 dp.include_router(admin_router)
+
 
 # ==========================================
 # 🧠 CUSTOMER FSM STATES
@@ -33,8 +35,9 @@ class OrderState(StatesGroup):
     waiting_for_address = State()
     waiting_for_postal_code = State()
 
+
 # ==========================================
-# 🗄️ DATABASE SETUP (With 1-Tap Options & Cart Qty)
+# 🗄️ DATABASE SETUP
 # ==========================================
 async def init_db():
     if not os.path.exists("data"):
@@ -69,11 +72,9 @@ async def init_db():
                              )
                              """)
 
-            # Seed Demo Data if empty
             cursor = await db.execute("SELECT COUNT(*) FROM categories")
             count = await cursor.fetchone()
             if count[0] == 0:
-                # 1. ADD 4 CATEGORIES
                 await db.executemany(
                     "INSERT INTO categories (name) VALUES (?)",
                     [
@@ -84,8 +85,6 @@ async def init_db():
                     ]
                 )
 
-                # 2. PREPARE HIGH-QUALITY DEMO PHOTOS (Unsplash URLs)
-                # Telegram automatically renders these URLs as photos in the chat!
                 hoodie_photos = json.dumps([
                     "https://images.unsplash.com/photo-1556821840-3a63f95609a7?q=80&w=800",
                     "https://images.unsplash.com/photo-1572495641004-28421ae52e52?q=80&w=800"
@@ -111,42 +110,38 @@ async def init_db():
                     "https://images.unsplash.com/photo-1590658268037-6bf12165a8df?q=80&w=800"
                 ])
 
-                # 3. ADD 7 PRODUCTS WITH PHOTOS, FEATURES, AND INLINE OPTIONS
                 await db.executemany(
                     "INSERT INTO products (category_id, name, features, options, price, photos) VALUES (?, ?, ?, ?, ?, ?)",
                     [
-                        # Category 1: Clothing
                         (1, "هودی نخ‌پنبه اورسایز", "جنس: ۱۰۰٪ پنبه توکرکی | تن‌خور لش و بسیار راحت | مناسب پاییز و زمستان", "سایز L (مشکی), سایز XL (مشکی), سایز L (سفید)", 680000, hoodie_photos),
                         (1, "شلوار کارگو کتان", "جنس: کتان سنگ‌شور درجه یک | ۶ جیب کاربردی | دوخت صنعتی", "سایز ۳۰, سایز ۳۲, سایز ۳۴, سایز ۳۶", 790000, cargo_photos),
-
-                        # Category 2: Shoes
                         (2, "کتانی رانینگ نایکی (Air)", "کفی طبی فوق سبک | مناسب پیاده‌روی طولانی و باشگاه | تنفس‌پذیری بالا", "سایز ۴۱, سایز ۴۲, سایز ۴۳, سایز ۴۴", 1450000, nike_photos),
                         (2, "نیم‌بوت چرم مردانه", "چرم صنعتی درجه یک | زیره ترمو ضد لغزش | مناسب استایل کلاسیک و روزمره", "سایز ۴۰, سایز ۴۱, سایز ۴۲", 1850000, boots_photos),
-
-                        # Category 3: Accessories
                         (3, "ساعت دیجیتال کاسیو مشکی", "ضد آب تا ۵۰ متر | دارای کرنومتر، آلارم و تقویم | بند رزین بسیار مقاوم", "مدل کلاسیک مشکی, مدل بند استیل", 950000, watch_photos),
                         (3, "عینک آفتابی وینتیج", "لنز UV400 | فریم فلزی سبک | طراحی کلاسیک و جذاب", "فریم طلایی (لنز دودی), فریم مشکی", 450000, glasses_photos),
-
-                        # Category 4: Digital
                         (4, "هندزفری بلوتوثی پرو", "کیفیت صدای Hi-Fi | نگهداری شارژ تا ۶ ساعت | دارای نویز کنسلینگ", "رنگ سفید, رنگ مشکی", 1100000, earbuds_photos)
                     ]
                 )
             await db.commit()
     except Exception as e:
         print(f"Database Error: {e}")
+
+
 # ==========================================
-# 🏠 MAIN MENU & UNIVERSAL CANCEL (WITH STATE OVERRIDE)
+# 🏠 MAIN MENU & UNIVERSAL CANCEL
 # ==========================================
 @dp.message(StateFilter("*"), CommandStart())
 async def start_cmd(msg: Message, state: FSMContext):
     await state.clear()
     welcome_txt = (
-        f"سلام <b>{html.escape(msg.from_user.first_name)}</b> عزیز! 🌹\n"
-        f"به <b>فروشگاه هوشمند ما</b> خوش آمدید.\n\n"
-        f"✨ در این ربات می‌توانید محصولات را به تفکیک دسته‌بندی ببینید، سایز دلخواهتان را با یک کلیک به سبد خرید اضافه کنید و سفارش خود را آنی ثبت نمایید.\n\n"
-        f"👇 <b>لطفا از منوی زیر انتخاب کنید:</b>"
+        f"سلام <b>{html.escape(msg.from_user.first_name)}</b> عزیز 🌹\n"
+        f"به <b>فروشگاه هوشمند تله‌ویترین</b> خوش آمدید.\n\n"
+        f"<blockquote>✨ مشاهده محصولات و انتخاب سایز با یک کلیک\n"
+        f"⚡️ ثبت سفارش آنی و دریافت خودکار کد رهگیری</blockquote>\n"
+        f"👇 از منوی پایین انتخاب کنید:"
     )
     await msg.answer(welcome_txt, reply_markup=await main_menu_keyboard(msg.from_user.id))
+
 
 @dp.message(StateFilter(OrderState), F.text == "🔙 انصراف و بازگشت")
 async def customer_cancel_action(msg: Message, state: FSMContext):
@@ -155,6 +150,7 @@ async def customer_cancel_action(msg: Message, state: FSMContext):
         "❌ عملیات لغو شد و به منوی اصلی بازگشتید.",
         reply_markup=await main_menu_keyboard(msg.from_user.id)
     )
+
 
 # ==========================================
 # 🗂️ CATEGORIES & 1-TAP PRODUCT CARDS
@@ -178,62 +174,66 @@ async def render_categories_inline():
     builder.adjust(1)
     return builder.as_markup()
 
-@dp.message(StateFilter("*"), F.text == "🛍 دسته‌بندی محصولات")
+
+@dp.message(StateFilter("*"), F.text == "🛍 مشاهده محصولات")
 async def show_categories(msg: Message, state: FSMContext):
     await state.clear()
     markup = await render_categories_inline()
     if not markup:
         await msg.answer("در حال حاضر هیچ دسته‌بندی در فروشگاه ثبت نشده است. 🚫")
         return
-    await msg.answer("📁 <b>لطفا دسته‌بندی مورد نظر خود را انتخاب کنید:</b>", reply_markup=markup)
+    await msg.answer("📁 <b>دسته‌بندی مورد نظر خود را انتخاب کنید:</b>", reply_markup=markup)
+
 
 @dp.callback_query(F.data == "back_to_cats")
 async def back_to_categories_cb(callback: CallbackQuery):
     markup = await render_categories_inline()
     if markup:
-        await callback.message.answer("📁 <b>لطفا دسته‌بندی مورد نظر خود را انتخاب کنید:</b>", reply_markup=markup)
+        await callback.message.answer("📁 <b>دسته‌بندی مورد نظر خود را انتخاب کنید:</b>", reply_markup=markup)
     await callback.answer()
+
 
 def build_product_main_keyboard(p_id: int, photo_count: int):
     builder = InlineKeyboardBuilder()
-    builder.button(text="🛒 انتخاب سایز / افزودن به سبد", callback_data=f"selopt_{p_id}")
+    builder.button(text="🟢 انتخاب سایز / افزودن به سبد", callback_data=f"selopt_{p_id}")
     if photo_count > 1:
-        builder.button(text=f"🖼 مشاهده گالری تصاویر ({photo_count} عکس)", callback_data=f"album_{p_id}")
+        builder.button(text=f"🖼 گالری تصاویر ({photo_count} عکس)", callback_data=f"album_{p_id}")
     builder.button(text="🔙 بازگشت به دسته‌بندی‌ها", callback_data="back_to_cats")
     builder.adjust(1)
     return builder.as_markup()
 
+
 @dp.callback_query(F.data.startswith("cat_"))
-async def show_products_in_category(callback: CallbackQuery):
-    cat_id = callback.data.split('_')[1]
+async def show_category_products(callback: CallbackQuery):
+    cat_id = int(callback.data.split('_')[1])
     async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT id, name, features, options, price, photos FROM products WHERE category_id = ?", (cat_id,)) as cursor:
+        async with db.execute(
+                "SELECT id, name, features, price, photos FROM products WHERE category_id = ?",
+                (cat_id,)
+        ) as cursor:
             products = await cursor.fetchall()
 
     if not products:
-        await callback.answer("محصولی در این دسته‌بندی یافت نشد! 🚫", show_alert=True)
+        await callback.answer("هیچ محصولی در این دسته موجود نیست!", show_alert=True)
         return
 
-    await callback.message.delete()
-
-    for p_id, name, features, options, price, photos_json in products:
-        photos = json.loads(photos_json) if photos_json else []
-        markup = build_product_main_keyboard(p_id, len(photos))
-
-        text = (
-            f"🔸 <b>{name}</b>\n"
-            f"〰️〰️〰️〰️〰️〰️〰️〰️\n"
-            f"📋 <b>مشخصات:</b> {features}\n"
-            f"🎨 <b>موجودی:</b> {options}\n\n"
-            f"💰 <b>قیمت:</b> {price:,} تومان"
-        )
-
-        if not photos:
-            await callback.message.answer(text=text, reply_markup=markup)
-        else:
-            await callback.message.answer_photo(photo=photos[0], caption=text, reply_markup=markup)
-
     await callback.answer()
+    for p_id, name, features, price, photos_json in products:
+        photos = json.loads(photos_json) if photos_json else []
+        caption = (
+            f"🔸 <b>{name}</b>\n"
+            f"<blockquote>📋 {features}\n"
+            f"💰 قیمت: <b>{price:,} تومان</b></blockquote>"
+        )
+        markup = build_product_main_keyboard(p_id, len(photos))
+        if photos:
+            try:
+                await callback.message.answer_photo(photo=photos[0], caption=caption, reply_markup=markup)
+                continue
+            except Exception:
+                pass
+        await callback.message.answer(caption, reply_markup=markup)
+
 
 @dp.callback_query(F.data.startswith("album_"))
 async def show_product_album(callback: CallbackQuery):
@@ -259,6 +259,7 @@ async def show_product_album(callback: CallbackQuery):
     ]
     await callback.message.answer_media_group(media=media_group)
     await callback.answer()
+
 
 # ==========================================
 # 🎨 1-TAP INLINE ATTRIBUTE SELECTION
@@ -295,6 +296,7 @@ async def show_inline_options(callback: CallbackQuery):
     await callback.message.edit_reply_markup(reply_markup=builder.as_markup())
     await callback.answer("لطفا سایز یا مدل مورد نظر را انتخاب کنید:")
 
+
 @dp.callback_query(F.data.startswith("cancelopt_"))
 async def cancel_option_selection(callback: CallbackQuery):
     p_id = int(callback.data.split('_')[1])
@@ -304,6 +306,7 @@ async def cancel_option_selection(callback: CallbackQuery):
     photos = json.loads(row[0]) if row and row[0] else []
     await callback.message.edit_reply_markup(reply_markup=build_product_main_keyboard(p_id, len(photos)))
     await callback.answer()
+
 
 @dp.callback_query(F.data.startswith("pick_"))
 async def confirm_inline_option(callback: CallbackQuery):
@@ -332,6 +335,7 @@ async def confirm_inline_option(callback: CallbackQuery):
         reply_markup=await main_menu_keyboard(callback.from_user.id)
     )
 
+
 async def add_item_to_db_cart(user_id: int, product_id: int, chosen_option: str):
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
@@ -348,6 +352,7 @@ async def add_item_to_db_cart(user_id: int, product_id: int, chosen_option: str)
                 (user_id, product_id, chosen_option)
             )
         await db.commit()
+
 
 # ==========================================
 # 🛒 SMART CART WITH QUANTITY CONTROLS (+/-)
@@ -366,41 +371,47 @@ async def render_cart(user_id: int):
         return None, None
 
     total = 0
-    text = "<b>🛒 سبد خرید شما:</b>\n〰️〰️〰️〰️〰️〰️〰️〰️\n"
+    items_block = ""
     builder = InlineKeyboardBuilder()
 
     for cart_id, name, options, price, qty in cart_items:
         line_total = price * qty
         total += line_total
-        text += (
+        items_block += (
             f"🔸 <b>{name}</b> | <i>{options}</i>\n"
-            f"   🔢 تعداد: <b>{qty} عدد</b> × {price:,} = <b>{line_total:,} تومان</b>\n\n"
+            f"   🔢 {qty} عدد × {price:,} = <b>{line_total:,} تومان</b>\n"
         )
         builder.button(text="➕", callback_data=f"cartqty_{cart_id}_inc")
         builder.button(text=f"🗑 {name[:12]} ({qty})", callback_data=f"delcart_{cart_id}")
         builder.button(text="➖", callback_data=f"cartqty_{cart_id}_dec")
 
-    text += f"〰️〰️〰️〰️〰️〰️〰️〰️\n💳 <b>مبلغ کل قابل پرداخت:</b> {total:,} تومان"
+    text = (
+        f"<b>🛒 سبد خرید شما</b>\n"
+        f"<blockquote>{items_block.strip()}</blockquote>\n"
+        f"💳 <b>مبلغ کل قابل پرداخت:</b> {total:,} تومان"
+    )
 
     row_sizes = [3] * len(cart_items) + [1, 1]
-    builder.button(text="🗑 خالی کردن کل سبد خرید", callback_data="clear_cart")
-    builder.button(text="✅ تایید و ادامه جهت پرداخت", callback_data=f"checkout_{total}")
+    builder.button(text="🟢 تایید و پرداخت نهایی", callback_data=f"checkout_{total}")
+    builder.button(text="🔴 خالی کردن سبد", callback_data="clear_cart")
     builder.adjust(*row_sizes)
 
     return text, builder.as_markup()
 
-@dp.message(StateFilter("*"), F.text.startswith("🛒 سبد خرید من"))
+
+@dp.message(StateFilter("*"), F.text.startswith("🛒 سبد خرید"))
 async def view_cart(msg: Message, state: FSMContext):
     await state.clear()
     text, markup = await render_cart(msg.from_user.id)
     if not text:
         await msg.answer(
             "سبد خرید شما در حال حاضر خالی است. 🛒\n"
-            "برای مشاهده کالاها، روی <b>«🛍 دسته‌بندی محصولات»</b> بزنید.",
+            "برای مشاهده کالاها، روی <b>«🛍 مشاهده محصولات»</b> بزنید.",
             reply_markup=await main_menu_keyboard(msg.from_user.id)
         )
         return
     await msg.answer(text, reply_markup=markup)
+
 
 @dp.callback_query(F.data.startswith("cartqty_"))
 async def change_cart_qty(callback: CallbackQuery):
@@ -427,6 +438,7 @@ async def change_cart_qty(callback: CallbackQuery):
         await callback.message.edit_text(text, reply_markup=markup)
     await callback.answer()
 
+
 @dp.callback_query(F.data.startswith("delcart_"))
 async def delete_single_cart_item(callback: CallbackQuery):
     cart_id = callback.data.split('_')[1]
@@ -442,6 +454,7 @@ async def delete_single_cart_item(callback: CallbackQuery):
     await callback.message.answer("سبد خرید بروزرسانی شد.", reply_markup=await main_menu_keyboard(callback.from_user.id))
     await callback.answer("آیتم حذف شد.")
 
+
 @dp.callback_query(F.data == "clear_cart")
 async def clear_entire_cart(callback: CallbackQuery):
     async with aiosqlite.connect(DB_PATH) as db:
@@ -451,77 +464,82 @@ async def clear_entire_cart(callback: CallbackQuery):
     await callback.message.answer("سبد خرید بروزرسانی شد.", reply_markup=await main_menu_keyboard(callback.from_user.id))
     await callback.answer()
 
+
 # ==========================================
 # 👨‍💻 INTERACTIVE DEMO FOR INSTAGRAM SHOP OWNERS
 # ==========================================
-@dp.message(StateFilter("*"), F.text == "👨‍💻 تست پنل مدیریت (ویژه صاحبان پیج)")
+def build_demo_ticket_payload(user_id: int, first_name: str):
+    demo_ticket = (
+        "🧪 <b>پیش‌نمایش تیکت مدیریت سفارش</b>\n"
+        f"<blockquote>🛒 <b>اقلام:</b> هودی نخ‌پنبه اورسایز | <i>سایز XL (مشکی)</i> (۱ عدد)\n"
+        f"💰 <b>مبلغ کل:</b> ۶۸۰,۰۰۰ تومان\n"
+        f"👤 <b>گیرنده:</b> {html.escape(first_name)} (مشتری آزمایشی)\n"
+        f"📱 <b>موبایل:</b> <code>09123456789</code>\n"
+        f"📍 <b>آدرس:</b> تهران، خیابان ولیعصر، کوچه نمونه، پلاک ۱۲\n"
+        f"📮 <b>کد پستی:</b> <code>1415563111</code></blockquote>\n"
+        "👇 روی دکمه تایید یا رد بزنید تا واکنش خودکار ربات را ببینید:"
+    )
+    admin_builder = InlineKeyboardBuilder()
+    admin_builder.button(text="🟢 تایید فیش و سفارش", callback_data=f"order_approve_{user_id}")
+    admin_builder.button(text="🔴 رد سفارش", callback_data=f"order_reject_{user_id}")
+    admin_builder.button(text="💬 چت مستقیم با مشتری", url=f"tg://user?id={user_id}")
+    admin_builder.adjust(2, 1)
+    return demo_ticket, admin_builder.as_markup()
+
+
+@dp.message(StateFilter("*"), F.text == "👨‍💻 پنل مدیریت (دمو)")
 async def shop_owner_demo_mode(msg: Message, state: FSMContext):
     await state.clear()
     text = (
-        "🌟 <b>به بخش ویژه صاحبان فروشگاه‌های اینستاگرامی خوش آمدید!</b>\n"
-        "〰️〰️〰️〰️〰️〰️〰️〰️〰️\n"
-        "وقتی مشتری در این ربات خرید می‌کند، <b>فیش واریزی، آدرس، شماره تماس و اقلام سفارش</b> در یک تیکت منظم مستقیماً برای شما (ادمین) ارسال می‌شود.\n\n"
-        "✨ <b>قابلیت‌های پنل مدیریت شما:</b>\n"
-        "1️⃣ تایید یا رد فیش واریزی با <b>یک کلیک</b> (همراه با پیام خودکار به مشتری)\n"
-        "2️⃣ ارسال <b>کد رهگیری پستی</b> با یک کلیک\n"
-        "3️⃣ افزودن، ویرایش قیمت و حذف محصولات و دسته‌بندی‌ها مستقیماً داخل تلگرام (بدون نیاز به لپ‌تاپ)\n\n"
-        "👇 <b>همین الان روی دکمه زیر بزنید تا یک «تیکت سفارش آزمایشی» برایتان ارسال شود و خودتان دکمه‌های مدیریت سفارش را تست کنید!</b>"
+        "🌟 <b>بخش ویژه صاحبان فروشگاه‌های اینستاگرامی</b>\n"
+        "<blockquote>1️⃣ تایید یا رد فیش واریزی با <b>یک کلیک</b>\n"
+        "2️⃣ ارسال <b>کد رهگیری پستی</b> خودکار برای مشتری\n"
+        "3️⃣ افزودن و ویرایش محصولات داخل تلگرام (دستور /admin)</blockquote>\n"
+        "👇 همین الان دکمه زیر را بزنید تا یک <b>تیکت سفارش آزمایشی</b> دریافت کنید:"
     )
     builder = InlineKeyboardBuilder()
-    builder.button(text="🚀 دریافت تیکت سفارش آزمایشی (تست زنده)", callback_data="send_demo_ticket")
-    builder.button(text="💬 سفارش ساخت ربات مشابه برای پیج شما", url=f"https://t.me/{ADMIN_USERNAME}")
+    builder.button(text="🟢 دریافت تیکت سفارش آزمایشی", callback_data="send_demo_ticket")
+    builder.button(text="💬 سفارش ساخت ربات برای پیج شما", url=f"https://t.me/{ADMIN_USERNAME}")
     builder.adjust(1)
     await msg.answer(text, reply_markup=builder.as_markup())
 
+
+@dp.message(StateFilter("*"), F.text == "🧪 تیکت سفارش آزمایشی")
+async def trigger_demo_ticket_from_admin(msg: Message, state: FSMContext):
+    await state.clear()
+    text, markup = build_demo_ticket_payload(msg.from_user.id, msg.from_user.first_name)
+    await msg.answer(text, reply_markup=markup)
+
+
 @dp.callback_query(F.data == "send_demo_ticket")
 async def trigger_demo_ticket(callback: CallbackQuery):
-    user_id = callback.from_user.id
-    demo_ticket = (
-        "🧪 <b>[پیش‌نمایش تیکت مدیریت سفارش]</b>\n"
-        "🆕 <b>سفارش جدید ثبت شد!</b> 🎉\n"
-        "〰️〰️〰️〰️〰️〰️〰️〰️〰️\n"
-        "🛒 <b>اقلام سفارش:</b>\n"
-        "▫️ هودی نخ‌پنبه اورسایز | <i>سایز XL (مشکی)</i> (۱ عدد)\n"
-        "〰️〰️〰️〰️〰️〰️〰️〰️〰️\n"
-        "💰 <b>مبلغ کل:</b> ۶۸۰,۰۰۰ تومان\n\n"
-        f"👤 <b>گیرنده:</b> {html.escape(callback.from_user.first_name)} (مشتری آزمایشی)\n"
-        "📱 <b>موبایل:</b> <code>09123456789</code>\n"
-        "📍 <b>آدرس:</b> تهران، خیابان ولیعصر، کوچه نمونه، پلاک ۱۲\n"
-        "📮 <b>کد پستی:</b> <code>1415563111</code>\n\n"
-        "👇 <b>شما الان در نقش مدیر فروشگاه هستید! روی دکمه تایید یا رد کلیک کنید تا ببینید چه اتفاقی می‌افتد:</b>"
-    )
-    admin_builder = InlineKeyboardBuilder()
-    admin_builder.button(text="✅ تایید فیش و سفارش", callback_data=f"order_approve_{user_id}")
-    admin_builder.button(text="❌ رد سفارش", callback_data=f"order_reject_{user_id}")
-    admin_builder.button(text="💬 چت مستقیم با مشتری", url=f"tg://user?id={user_id}")
-    admin_builder.adjust(2, 1)
+    text, markup = build_demo_ticket_payload(callback.from_user.id, callback.from_user.first_name)
+    await callback.message.answer(text, reply_markup=markup)
+    await callback.answer("تیکت آزمایشی ارسال شد!")
 
-    await callback.message.answer(demo_ticket, reply_markup=admin_builder.as_markup())
-    await callback.answer("تیکت آزمایشی ارسال شد! دکمه‌های زیر آن را امتحان کنید.")
 
 # ==========================================
 # 📞 SUPPORT SECTION
 # ==========================================
-@dp.message(StateFilter("*"), F.text == "📞 پشتیبانی و راهنما")
+@dp.message(StateFilter("*"), F.text == "📞 پشتیبانی")
 async def support(msg: Message, state: FSMContext):
     await state.clear()
     text = (
         "<b>📞 پشتیبانی و راهنمای خرید</b>\n"
-        "〰️〰️〰️〰️〰️〰️〰️〰️〰️\n"
-        "• تمامی سفارش‌ها ظرف ۲۴ الی ۴۸ ساعت کاری تحویل پست یا تیپاکس می‌گردند.\n"
-        "• کد رهگیری مرسوله بلافاصله پس از ارسال، از طریق همین ربات برایتان پیامک خواهد شد.\n\n"
-        "در صورت نیاز به مشاوره سایزبندی یا ارتباط مستقیم با مدیریت، روی دکمه زیر کلیک کنید: 👇"
+        "<blockquote>• ارسال سفارش‌ها ظرف ۲۴ الی ۴۸ ساعت کاری انجام می‌شود.\n"
+        "• کد رهگیری مرسوله بلافاصله پس از ارسال در همین ربات پیامک می‌گردد.</blockquote>\n"
+        "برای مشاوره سایزبندی یا ارتباط مستقیم با مدیریت کلیک کنید: 👇"
     )
     builder = InlineKeyboardBuilder()
     builder.button(text="👨‍💻 گفتگو با پشتیبانی فروشگاه", url=f"https://t.me/{ADMIN_USERNAME}")
     await msg.answer(text, reply_markup=builder.as_markup())
+
 
 # ==========================================
 # 🛍️ STEP-BY-STEP CHECKOUT FUNNEL
 # ==========================================
 @dp.callback_query(F.data.startswith("checkout_"))
 async def checkout(callback: CallbackQuery, state: FSMContext):
-    # Verify cart is not empty in DB before starting checkout
     current_count = await get_cart_count(callback.from_user.id)
     if current_count == 0:
         await callback.answer("سبد خرید شما خالی است!", show_alert=True)
@@ -530,65 +548,72 @@ async def checkout(callback: CallbackQuery, state: FSMContext):
     total = int(callback.data.split('_')[1])
     text = (
         f"<b>💳 پرداخت و تکمیل سفارش</b>\n"
-        f"〰️〰️〰️〰️〰️〰️〰️〰️〰️\n"
-        f"لطفا مبلغ <b>{total:,} تومان</b> را به شماره کارت زیر واریز نمایید:\n\n"
-        f"💳 <code>{CARD_NUMBER}</code>\n"
-        f"👤 به نام: <b>{CARD_HOLDER}</b>\n"
+        f"<blockquote>💰 مبلغ قابل پرداخت: <b>{total:,} تومان</b>\n"
+        f"💳 شماره کارت: <code>{CARD_NUMBER}</code>\n"
+        f"👤 به نام: <b>{CARD_HOLDER}</b></blockquote>\n"
         f"<i>(با ضربه روی شماره کارت، خودکار کپی می‌شود)</i>\n\n"
-        f"📸 <b>مرحله ۱ از ۵:</b>\n"
-        f"لطفا همین الان یک <b>عکس یا اسکرین‌شات از فیش واریزی</b> خود ارسال کنید:"
+        f"{progress_bar(1, 5)}\n"
+        f"📸 <b>تصویر یا اسکرین‌شات فیش واریزی</b> خود را ارسال کنید:"
     )
     await callback.message.delete()
     await callback.message.answer(text, reply_markup=cancel_keyboard())
     await state.set_state(OrderState.waiting_for_receipt)
     await callback.answer()
 
+
 # 1. RECEIPT
 @dp.message(OrderState.waiting_for_receipt, F.photo)
 async def process_receipt(msg: Message, state: FSMContext):
     await state.update_data(receipt_photo=msg.photo[-1].file_id)
     await msg.answer(
-        "✅ تصویر فیش واریزی دریافت شد.\n\n"
-        "👤 <b>مرحله ۲ از ۵:</b>\n"
-        "لطفا <b>نام و نام خانوادگی</b> تحویل‌گیرنده را کامل تایپ کنید:",
+        f"✅ فیش واریزی دریافت شد.\n\n"
+        f"{progress_bar(2, 5)}\n"
+        f"👤 <b>نام و نام خانوادگی</b> تحویل‌گیرنده را کامل تایپ کنید:",
         reply_markup=cancel_keyboard()
     )
     await state.set_state(OrderState.waiting_for_name)
 
+
 @dp.message(OrderState.waiting_for_receipt)
 async def process_receipt_error(msg: Message):
-    await msg.answer("❌ <b>خطا:</b> لطفا فقط یک <b>عکس</b> از فیش واریزی ارسال کنید (یا روی 🔙 انصراف و بازگشت بزنید).")
+    await msg.answer("❌ لطفا فقط یک <b>عکس</b> از فیش واریزی ارسال کنید (یا روی 🔙 انصراف و بازگشت بزنید).")
+
 
 # 2. NAME
 @dp.message(OrderState.waiting_for_name, F.text)
 async def process_name(msg: Message, state: FSMContext):
     await state.update_data(name=html.escape(msg.text.strip()))
     await msg.answer(
-        "✅ نام ثبت شد.\n\n"
-        "📱 <b>مرحله ۳ از ۵:</b>\n"
-        "روی دکمه <b>«📱 ارسال خودکار شماره تلگرام من»</b> در پایین صفحه بزنید، و یا شماره موبایل ۱۱ رقمی خود را تایپ کنید:",
+        f"✅ نام ثبت شد.\n\n"
+        f"{progress_bar(3, 5)}\n"
+        f"📱 روی دکمه <b>«📱 ارسال خودکار شماره تلگرام من»</b> بزنید، یا شماره موبایل ۱۱ رقمی خود را تایپ کنید:",
         reply_markup=phone_request_keyboard()
     )
     await state.set_state(OrderState.waiting_for_phone)
 
+
 @dp.message(OrderState.waiting_for_name)
 async def process_name_error(msg: Message):
-    await msg.answer("❌ <b>خطا:</b> لطفا نام و نام خانوادگی را به صورت متنی تایپ کنید.")
+    await msg.answer("❌ لطفا نام و نام خانوادگی را به صورت متنی تایپ کنید.")
 
-# 3. PHONE
+
+# 3. PHONE (CONTACT BUTTON OR TEXT)
 @dp.message(OrderState.waiting_for_phone, F.contact)
 async def process_phone_contact(msg: Message, state: FSMContext):
-    raw_phone = msg.contact.phone_number.replace("+", "")
+    raw_phone = to_english_digits(msg.contact.phone_number)
     if raw_phone.startswith("98"):
         raw_phone = "0" + raw_phone[2:]
+    elif raw_phone.startswith("+98"):
+        raw_phone = "0" + raw_phone[3:]
     await state.update_data(phone=raw_phone)
     await msg.answer(
-        f"✅ شماره تماس (<code>{raw_phone}</code>) ثبت شد.\n\n"
-        "📍 <b>مرحله ۴ از ۵:</b>\n"
-        "لطفا <b>آدرس دقیق پستی</b> (استان، شهر، خیابان، کوچه، پلاک و واحد) را تایپ کنید:",
+        f"✅ شماره تماس ثبت شد.\n\n"
+        f"{progress_bar(4, 5)}\n"
+        f"📍 <b>آدرس دقیق پستی</b> (استان، شهر، خیابان، کوچه، پلاک و واحد) را تایپ کنید:",
         reply_markup=cancel_keyboard()
     )
     await state.set_state(OrderState.waiting_for_address)
+
 
 @dp.message(OrderState.waiting_for_phone, F.text)
 async def process_phone_text(msg: Message, state: FSMContext):
@@ -598,33 +623,36 @@ async def process_phone_text(msg: Message, state: FSMContext):
         return
     await state.update_data(phone=phone)
     await msg.answer(
-        "✅ شماره تماس ثبت شد.\n\n"
-        "📍 <b>مرحله ۴ از ۵:</b>\n"
-        "لطفا <b>آدرس دقیق پستی</b> (استان، شهر، خیابان، کوچه، پلاک و واحد) را تایپ کنید:",
+        f"✅ شماره تماس ثبت شد.\n\n"
+        f"{progress_bar(4, 5)}\n"
+        f"📍 <b>آدرس دقیق پستی</b> (استان، شهر، خیابان، کوچه، پلاک و واحد) را تایپ کنید:",
         reply_markup=cancel_keyboard()
     )
     await state.set_state(OrderState.waiting_for_address)
 
+
 @dp.message(OrderState.waiting_for_phone)
 async def process_phone_error(msg: Message):
-    await msg.answer("❌ <b>خطا:</b> لطفا شماره موبایل را تایپ کنید یا روی دکمه «📱 ارسال خودکار شماره» بزنید.")
+    await msg.answer("❌ لطفا شماره موبایل را تایپ کنید یا روی دکمه ارسال خودکار شماره بزنید.")
+
 
 # 4. ADDRESS
 @dp.message(OrderState.waiting_for_address, F.text)
 async def process_address(msg: Message, state: FSMContext):
     await state.update_data(address=html.escape(msg.text.strip()))
     await msg.answer(
-        "✅ آدرس ثبت شد.\n\n"
-        "📮 <b>مرحله آخر (۵ از ۵):</b>\n"
-        "لطفا <b>کد پستی ۱۰ رقمی</b> خود را ارسال کنید:\n"
-        "<i>(در صورتی که کد پستی ندارید، کلمه «ندارد» را بفرستید)</i>",
+        f"✅ آدرس ثبت شد.\n\n"
+        f"{progress_bar(5, 5)}\n"
+        f"📮 <b>کد پستی ۱۰ رقمی</b> را وارد کنید:",
         reply_markup=cancel_keyboard()
     )
     await state.set_state(OrderState.waiting_for_postal_code)
 
+
 @dp.message(OrderState.waiting_for_address)
 async def process_address_error(msg: Message):
-    await msg.answer("❌ <b>خطا:</b> لطفا آدرس پستی را به صورت متنی تایپ کنید.")
+    await msg.answer("❌ لطفا آدرس پستی را به صورت متنی تایپ کنید.")
+
 
 # 5. POSTAL CODE & FINALIZE
 @dp.message(OrderState.waiting_for_postal_code, F.text)
@@ -659,10 +687,8 @@ async def process_postal_code(msg: Message, state: FSMContext):
 
     admin_text = (
         "🆕 <b>سفارش جدید ثبت شد!</b> 🎉\n"
-        "〰️〰️〰️〰️〰️〰️〰️〰️〰️\n"
-        f"🛒 <b>اقلام سفارش:</b>{cart_items_text}\n"
-        "〰️〰️〰️〰️〰️〰️〰️〰️〰️\n"
-        f"💰 <b>مبلغ کل:</b> {total_price:,} تومان\n\n"
+        f"<blockquote>🛒 <b>اقلام سفارش:</b>{cart_items_text}\n"
+        f"💰 <b>مبلغ کل:</b> {total_price:,} تومان</blockquote>\n"
         f"👤 <b>گیرنده:</b> {user_data['name']}\n"
         f"📱 <b>موبایل:</b> <code>{user_data['phone']}</code>\n"
         f"📍 <b>آدرس:</b> {user_data['address']}\n"
@@ -671,8 +697,8 @@ async def process_postal_code(msg: Message, state: FSMContext):
     )
 
     admin_builder = InlineKeyboardBuilder()
-    admin_builder.button(text="✅ تایید فیش و سفارش", callback_data=f"order_approve_{user_id}")
-    admin_builder.button(text="❌ رد سفارش", callback_data=f"order_reject_{user_id}")
+    admin_builder.button(text="🟢 تایید فیش و سفارش", callback_data=f"order_approve_{user_id}")
+    admin_builder.button(text="🔴 رد سفارش", callback_data=f"order_reject_{user_id}")
     admin_builder.button(text="💬 چت مستقیم با مشتری", url=f"tg://user?id={user_id}")
     admin_builder.adjust(2, 1)
 
@@ -685,25 +711,31 @@ async def process_postal_code(msg: Message, state: FSMContext):
 
     await state.clear()
     await msg.answer(
-        "🎉 <b>سفارش شما با موفقیت ثبت شد!</b>\n\n"
-        "اطلاعات و فیش واریزی شما برای مدیریت ارسال گردید. به محض تایید فیش، پیام تاییدیه و کد رهگیری پستی از طریق همین ربات برایتان ارسال خواهد شد. 📦\n\n"
+        "🎉 <b>سفارش شما با موفقیت ثبت شد!</b>\n"
+        "<blockquote>اطلاعات و فیش واریزی شما برای مدیریت ارسال گردید. به محض تایید فیش، پیام تاییدیه و کد رهگیری پستی از طریق همین ربات برایتان ارسال خواهد شد. 📦</blockquote>\n"
         "از خرید و اعتماد شما سپاسگزاریم! ❤️",
         reply_markup=await main_menu_keyboard(user_id)
     )
 
+
 @dp.message(OrderState.waiting_for_postal_code)
 async def process_postal_code_error(msg: Message):
-    await msg.answer("❌ <b>خطا:</b> لطفا کد پستی را به صورت متنی وارد کنید.")
+    await msg.answer("❌ لطفا کد پستی را به صورت متنی وارد کنید.")
+
 
 # ==========================================
 # ⚙️ MAIN LOOP
 # ==========================================
 async def main():
     await init_db()
+    await bot.set_my_commands([
+        BotCommand(command="start", description="🏠 شروع و منوی اصلی فروشگاه"),
+        BotCommand(command="admin", description="👨‍💻 تست پنل مدیریت (ویژه صاحبان پیج)"),
+    ])
     await dp.start_polling(bot)
 
+
 if __name__ == '__main__':
-    import sys
     if sys.platform == 'win32':
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     asyncio.run(main())
